@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-# VERSION: 2026-08-14 rev1 -- initial SCOAP parser + CO ranking for report_faults -all -verbose output
+# VERSION: 2026-08-14 rev2 -- add --top-percent for percentile-based candidate selection (full-scan CO saturation is rare)
 """
 Parses TetraMAX `report_faults -all -verbose` output to extract per-pin SCOAP
 values and rank candidate nets by combinational observability (CO).
@@ -84,17 +84,35 @@ def parse_scoap_report(text):
     return nets
 
 
-def rank_by_co(nets, threshold=None, top_n=None):
+def rank_by_co(nets, threshold=None, top_n=None, top_percent=None):
     """
     Return nets sorted by combinational CO descending.
-    If threshold is given, only nets with co >= threshold are returned.
-    If top_n is given, only the top_n results are returned (after filtering).
+
+    threshold:   only nets with co >= threshold are kept (absolute cutoff,
+                 e.g. 255 for full saturation -- rare under full-scan, see
+                 top_percent below for a more consistent alternative).
+    top_percent: keep only the top X% of nets by CO (e.g. 5 for top 5%).
+                 Computed on the full ranked list BEFORE top_n is applied.
+                 Recommended for full-scan benchmarks, where CO rarely
+                 saturates and a fixed threshold behaves inconsistently
+                 across circuits of different sizes.
+    top_n:       cap the number of results returned, applied last.
+
+    threshold and top_percent can be combined (intersection); typically
+    you'll use one or the other.
     """
     candidates = list(nets.values())
+
     if threshold is not None:
         candidates = [n for n in candidates if n['co'] >= threshold]
 
     candidates.sort(key=lambda n: n['co'], reverse=True)
+
+    if top_percent is not None:
+        if not (0 < top_percent <= 100):
+            raise ValueError("--top-percent must be between 0 and 100")
+        cutoff_count = max(1, int(round(len(candidates) * (top_percent / 100.0))))
+        candidates = candidates[:cutoff_count]
 
     if top_n is not None:
         candidates = candidates[:top_n]
@@ -118,9 +136,14 @@ def main():
     )
     parser.add_argument('input_file', help="Path to a text file containing the report_faults output.")
     parser.add_argument('--threshold', type=int, default=None,
-                         help="Only show nets with CO >= this value (e.g. 255 for saturated).")
+                         help="Only show nets with CO >= this value (e.g. 255 for saturated). "
+                              "Under full-scan, saturation is rare -- consider --top-percent instead.")
+    parser.add_argument('--top-percent', type=float, default=None, dest='top_percent',
+                         help="Keep only the top X percent of nets by CO (e.g. 5 for top 5%%). "
+                              "Recommended for full-scan benchmarks for consistent selection "
+                              "across circuits of different sizes.")
     parser.add_argument('--top', type=int, default=None,
-                         help="Only show the top N results after filtering.")
+                         help="Cap the number of results shown, applied after threshold/top-percent.")
     args = parser.parse_args()
 
     with open(args.input_file, 'r') as f:
@@ -129,7 +152,11 @@ def main():
     nets = parse_scoap_report(text)
     sys.stderr.write("Parsed %d unique pin(s) from %s\n" % (len(nets), args.input_file))
 
-    candidates = rank_by_co(nets, threshold=args.threshold, top_n=args.top)
+    candidates = rank_by_co(nets, threshold=args.threshold, top_n=args.top,
+                             top_percent=args.top_percent)
+    if args.top_percent is not None:
+        sys.stderr.write("Selected top %.1f%% by CO -> %d candidate(s)\n" %
+                          (args.top_percent, len(candidates)))
     print_ranking(candidates)
 
 
